@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""通过 PushPlus 把 digest.md 推送到微信；失败重试一次。仅用标准库。"""
+"""通过 PushPlus 把 digest.md 推送到微信；失败重试一次。
+支持"当天已推送则跳过"去重：由主定时与备用定时共用，避免重复推送、保证漏跑可补发。仅用标准库。"""
 import argparse
 import json
 import os
 import sys
 import time
 import urllib.request
+from datetime import datetime, timedelta, timezone
+
 
 def _setup_stdout():
     for stream in (sys.stdout, sys.stderr):
@@ -23,9 +26,34 @@ API_URLS = [
     "http://www.pushplus.plus/send",
 ]
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DEFAULT_MARKER = os.path.join(BASE_DIR, "..", "data", "last_push.txt")
+BEIJING = timezone(timedelta(hours=8))
+
 
 def log(msg):
     print("[send] " + msg, flush=True)
+
+
+def today_cn():
+    return datetime.now(BEIJING).strftime("%Y-%m-%d")
+
+
+def read_marker(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except Exception:
+        return ""
+
+
+def write_marker(path):
+    p = os.path.abspath(path)
+    d = os.path.dirname(p)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(today_cn() + "\n")
 
 
 def send(token, title, content, timeout=30):
@@ -68,10 +96,18 @@ def default_title(content):
 
 def main():
     ap = argparse.ArgumentParser(description="通过 PushPlus 推送 digest.md")
-    ap.add_argument("--in", dest="inp", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "digest.md"))
+    ap.add_argument("--in", dest="inp", default=os.path.join(BASE_DIR, "..", "data", "digest.md"))
     ap.add_argument("--title", default=None, help="推送标题，默认取 digest 的一级标题")
+    ap.add_argument("--marker", default=DEFAULT_MARKER, help="去重标记文件路径")
+    ap.add_argument("--force", action="store_true", help="忽略去重标记，强制推送")
     ap.add_argument("--dry-run", action="store_true", help="仅打印，不实际发送")
     args = ap.parse_args()
+
+    today = today_cn()
+    last = read_marker(args.marker)
+    if last == today and not args.force:
+        log("今日（{0}）已推送过（标记：{1}），本次跳过".format(today, args.marker))
+        sys.exit(0)
 
     with open(args.inp, encoding="utf-8") as f:
         content = f.read()
@@ -83,6 +119,7 @@ def main():
         print(title)
         print("== 内容（前 1000 字符）==")
         print(content[:1000])
+        print("== dry-run：未实际发送，未写入标记 ==")
         sys.exit(0)
 
     token = os.environ.get("PUSHPLUS_TOKEN", "").strip()
@@ -91,7 +128,11 @@ def main():
         sys.exit(2)
 
     ok = send(token, title, content)
-    sys.exit(0 if ok else 1)
+    if ok:
+        write_marker(args.marker)
+        log("已写入推送标记：{0} = {1}".format(args.marker, today))
+        sys.exit(0)
+    sys.exit(1)
 
 
 if __name__ == "__main__":
