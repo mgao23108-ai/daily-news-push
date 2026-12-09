@@ -25,6 +25,7 @@ _setup_stdout()
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SOURCES_FILE = os.path.join(BASE_DIR, "sources.json")
+KNOWLEDGE_FILE = os.path.join(BASE_DIR, "knowledge.json")
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36"
 BEIJING = timezone(timedelta(hours=8))
 
@@ -310,6 +311,32 @@ def build_sections(cfg, cache, hours):
     return sections, section_hours
 
 
+def select_growth():
+    """按日期轮换从知识库中各取 1 条（机械/销售/文化/行业）。"""
+    try:
+        with open(KNOWLEDGE_FILE, encoding="utf-8-sig") as f:
+            kb = json.load(f)
+    except Exception as e:
+        log("知识库读取失败：{0}".format(e))
+        return []
+    ordinal = datetime.now(BEIJING).date().toordinal()
+    offsets = {"mechanical": 0, "sales": 3, "culture": 7, "industry": 11}
+    out = []
+    for key, cat in (kb.get("categories") or {}).items():
+        items = cat.get("items") or []
+        if not items:
+            continue
+        idx = (ordinal + offsets.get(key, 0)) % len(items)
+        it = items[idx]
+        out.append({
+            "category": cat.get("label", key),
+            "title": it.get("title", ""),
+            "body": it.get("body", ""),
+            "action": it.get("action", ""),
+        })
+    return out
+
+
 def fetch_source(source, cache):
     if source["name"] in cache:
         return cache[source["name"]]
@@ -343,6 +370,7 @@ def main():
 
     sections, section_hours = build_sections(cfg, cache, args.hours)
     quotes = get_quotes(cfg)
+    growth = select_growth()
 
     now = datetime.now(BEIJING)
     out = {
@@ -353,6 +381,7 @@ def main():
         "section_hours": section_hours,
         "sections": sections,
         "quotes": quotes,
+        "growth": growth,
     }
     out_path = os.path.abspath(args.out)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
@@ -363,6 +392,8 @@ def main():
         log("  {0}：{1} 条候选".format(name, len(items)))
     for name, q in quotes.items():
         log("  {0} 行情：{1}".format(name, "；".join(q["lines"]) or "无数据"))
+    for g in growth:
+        log("  [成长] {0}：{1}".format(g["category"], g["title"]))
     sys.exit(0)
 
 

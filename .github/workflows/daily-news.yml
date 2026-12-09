@@ -7,6 +7,11 @@ on:
     # 备用定时：13:30 北京时间 = 05:30 UTC（主定时漏跑时补发；当天已推送会自动跳过）
     - cron: "30 5 * * *"
   workflow_dispatch:
+    inputs:
+      force:
+        description: "强制推送（忽略当天去重标记，用于手动补发/预览）"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -42,6 +47,7 @@ jobs:
         run: python src/send.py --in data/digest.md
         env:
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          FORCE_SEND: ${{ inputs.force }}
 
       - name: 记录今日已推送（同时保持仓库活跃，避免定时任务因 60 天无活动被禁用）
         if: success()

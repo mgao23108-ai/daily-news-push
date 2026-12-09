@@ -59,8 +59,9 @@ def build_prompt(data):
     lines.append("2. 摘要用简体中文写 1-2 句，点出这条新闻的核心看点；")
     lines.append("3. 只输出一个合法 JSON 对象，不要输出任何其他文字、注释或 Markdown。")
     lines.append("4. 必须为下方列出的每一个板块都返回一个数组；某板块没有合适条目时返回空数组，严禁遗漏任何板块；每个板块最多 {0} 条。".format(n))
+    lines.append("5. 还必须返回「行业成长」数组：对下方「行业成长」中的每一条知识，输出 {\"title\": 知识标题原文, \"summary\": \"知识要点（精简自给定内容）+ 一句话关联当天某条候选新闻（引用其核心事实，不得编造）+ 一句可执行建议\"}；若当天新闻无直接关联，则写明「今日新闻暂无直接关联」，但仍要给出延伸思考。")
     lines.append("JSON 格式：")
-    lines.append('{"板块名": [{"title": "原文标题", "summary": "中文摘要"}], ...}')
+    lines.append('{"板块名": [{"title": "原文标题", "summary": "中文摘要"}], ..., "行业成长": [{"title": "知识标题", "summary": "知识要点 + 今日关联 + 行动建议"}]}')
     lines.append("")
     section_hours = data.get("section_hours") or {}
     for sec, items in data.get("sections", {}).items():
@@ -75,6 +76,14 @@ def build_prompt(data):
         for i, it in enumerate(items, 1):
             lines.append("{0}. 标题：{1}".format(i, it.get("title", "")))
             lines.append("   链接：{0} ｜ 来源：{1} ｜ 时间：{2}".format(it.get("link", ""), it.get("source", ""), fmt_time(it.get("time_iso", ""))))
+        lines.append("")
+    growth = data.get("growth") or []
+    if growth:
+        lines.append("## 行业成长（知识库轮换，需结合当天新闻）")
+        for i, g in enumerate(growth, 1):
+            lines.append("{0}. 【{1}】{2}".format(i, g.get("category", ""), g.get("title", "")))
+            lines.append("   知识要点：{0}".format(g.get("body", "")))
+            lines.append("   行动建议：{0}".format(g.get("action", "")))
         lines.append("")
     return "\n".join(lines)
 
@@ -197,6 +206,31 @@ def render(data, ai_by_section, ai_used):
             line += "\n   —— {0} · {1}".format(it.get("source", ""), fmt_time(it.get("time_iso", "")))
             md.append(line)
         md.append("")
+    growth = data.get("growth") or []
+    if growth:
+        md.append("## 行业成长（每日 {0} 条）".format(len(growth)))
+        g_map = {}
+        if ai_by_section:
+            for x in ai_by_section.get("行业成长") or []:
+                if isinstance(x, dict) and x.get("title"):
+                    g_map[norm_title(x["title"])] = (x.get("summary") or "").strip()
+        for idx, g in enumerate(growth, 1):
+            key = norm_title(g.get("title", ""))
+            s = g_map.get(key)
+            if s is None:
+                for k, v in g_map.items():
+                    if key and (k in key or key in k):
+                        s = v
+                        break
+            md.append("{0}. **【{1}】{2}**".format(idx, g.get("category", ""), g.get("title", "")))
+            if s:
+                for ln in s.splitlines():
+                    md.append("   " + ln.strip())
+            else:
+                md.append("   " + (g.get("body") or ""))
+                if g.get("action"):
+                    md.append("   行动建议：" + g["action"])
+        md.append("")
     md.append("---")
     md.append("生成时间：{0}（北京时间）｜数据来源见各条链接".format(now.strftime("%Y-%m-%d %H:%M")))
     return "\n".join(md)
@@ -226,6 +260,9 @@ def main():
                     items = result.get(sec)
                     if isinstance(items, list):
                         ai_by_section[sec] = [x for x in items if isinstance(x, dict) and x.get("title")]
+                g = result.get("行业成长")
+                if isinstance(g, list):
+                    ai_by_section["行业成长"] = [x for x in g if isinstance(x, dict) and x.get("title")]
                 ai_used = True
                 log("AI 摘要生成成功")
             else:

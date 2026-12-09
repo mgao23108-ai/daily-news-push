@@ -103,6 +103,9 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="仅打印，不实际发送")
     args = ap.parse_args()
 
+    if os.environ.get("FORCE_SEND", "").strip().lower() in ("1", "true", "yes"):
+        args.force = True
+
     today = today_cn()
     last = read_marker(args.marker)
     if last == today and not args.force:

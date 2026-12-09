@@ -81,3 +81,14 @@ $env:DEEPSEEK_API_KEY = "你的key"
 - **去重**：`send.py` 成功推送后写入 `data/last_push.txt`（北京时间日期）；同日再次运行会跳过，不会重复推送
 - **保持活跃**：推送后工作流会把标记文件提交回仓库，既记录状态也避免 GitHub 因「60 天无活动」自动禁用定时任务
 - 手动补发：`python src/send.py --in data/digest.md --force`，或在 Actions 页面 Run workflow
+
+## 行业成长板块
+
+每天从 `src/knowledge.json` 知识库中按日期轮换，各取 1 条（共 4 条）：
+- **机械原理与部件**（15 条）
+- **销售与商务**（15 条）
+- **文化礼仪**（14 条）
+- **行业与市场**（15 条）
+
+AI 会把每条知识与**当天新闻**关联，输出「知识要点 + 今日关联 + 行动建议」；无 AI Key 时退化为知识库原文 + 行动建议。
+手动强制推送（忽略当天去重标记）：Actions 页面 Run workflow 时勾选 `force`，或本地 `python src/send.py --in data/digest.md --force`。
