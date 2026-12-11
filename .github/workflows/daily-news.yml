@@ -2,9 +2,13 @@ name: 每日新闻热点推送
 
 on:
   schedule:
-    # 主定时：08:05 北京时间 = 00:05 UTC（中国无夏令时）
-    - cron: "5 0 * * *"
-    # 备用定时：13:30 北京时间 = 05:30 UTC（主定时漏跑时补发；当天已推送会自动跳过）
+    # 北京时间 02:17 / 02:47 / 03:17 / 03:47（UTC 18:17 / 18:47 / 19:17 / 19:47）
+    # GitHub 定时任务通常延迟 4-6 小时，多档错峰可保证早上 10:00 前送达；当天已推送的档位会自动跳过
+    - cron: "17 18 * * *"
+    - cron: "47 18 * * *"
+    - cron: "17 19 * * *"
+    - cron: "47 19 * * *"
+    # 兜底：北京时间 13:30（前面全部漏跑时补发）
     - cron: "30 5 * * *"
   workflow_dispatch:
     inputs:
@@ -33,24 +37,44 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: 检查今日是否已推送
+        id: check
+        run: |
+          today=$(python -c "import datetime; print((datetime.datetime.utcnow()+datetime.timedelta(hours=8)).strftime('%Y-%m-%d'))")
+          echo "北京时间今天：$today"
+          if [ "${{ inputs.force }}" = "true" ]; then
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "force=true，忽略去重标记"
+            exit 0
+          fi
+          if [ -f data/last_push.txt ] && [ "$(cat data/last_push.txt)" = "$today" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "今日 $today 已推送过，本次跳过"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: 抓取新闻
+        if: steps.check.outputs.skip != 'true'
         run: python src/fetch.py --out data/raw.json
 
       - name: 生成摘要
+        if: steps.check.outputs.skip != 'true'
         run: python src/summarize.py --in data/raw.json --out data/digest.md
         env:
           LLM_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           LLM_BASE_URL: ${{ secrets.LLM_BASE_URL }}
           LLM_MODEL: ${{ secrets.LLM_MODEL }}
 
-      - name: 推送到微信（PushPlus，当天已推送会自动跳过）
+      - name: 推送到微信（PushPlus）
+        if: steps.check.outputs.skip != 'true'
         run: python src/send.py --in data/digest.md
         env:
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
           FORCE_SEND: ${{ inputs.force }}
 
       - name: 记录今日已推送（同时保持仓库活跃，避免定时任务因 60 天无活动被禁用）
-        if: success()
+        if: success() && steps.check.outputs.skip != 'true'
         run: |
           if [ ! -f data/last_push.txt ]; then
             echo "无标记文件，跳过提交"
