@@ -64,7 +64,7 @@ def send(token, title, content, timeout=30):
             try:
                 req = urllib.request.Request(
                     url,
-                    data=json.dumps(body).encode("utf-8"),
+                    data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
                     headers={"Content-Type": "application/json"},
                     method="POST",
                 )
@@ -85,6 +85,29 @@ def send(token, title, content, timeout=30):
                 time.sleep(5)
     log("最终失败：{0}".format(last_err))
     return False
+
+
+SPLIT_LIMIT = 15000
+
+
+def split_content(content, limit=SPLIT_LIMIT):
+    """内容超过 PushPlus 单条上限时，按板块（## 标题）拆分为多条。"""
+    if len(content) <= limit:
+        return [content]
+    parts = content.split("\n## ")
+    head = parts[0]
+    sections = ["\n## " + p for p in parts[1:]]
+    chunks = []
+    cur = head
+    for s in sections:
+        if cur and len(cur) + len(s) > limit:
+            chunks.append(cur.rstrip())
+            cur = s
+        else:
+            cur = cur + s
+    if cur.strip():
+        chunks.append(cur.rstrip())
+    return chunks
 
 
 def default_title(content):
@@ -122,7 +145,9 @@ def main():
         print(title)
         print("== 内容（前 1000 字符）==")
         print(content[:1000])
+        parts = split_content(content)
         print("== dry-run：未实际发送，未写入标记 ==")
+        print("== 内容 {0} 字，将拆分为 {1} 条发送 ==".format(len(content), len(parts)))
         sys.exit(0)
 
     token = os.environ.get("PUSHPLUS_TOKEN", "").strip()
@@ -130,8 +155,16 @@ def main():
         print("错误：未设置 PUSHPLUS_TOKEN 环境变量", file=sys.stderr)
         sys.exit(2)
 
-    ok = send(token, title, content)
-    if ok:
+    parts = split_content(content)
+    if len(parts) > 1:
+        log("内容 {0} 字超过单条上限，拆分为 {1} 条发送".format(len(content), len(parts)))
+    all_ok = True
+    for i, part in enumerate(parts, 1):
+        t = title if len(parts) == 1 else "{0}（{1}/{2}）".format(title, i, len(parts))
+        if not send(token, t, part):
+            all_ok = False
+            break
+    if all_ok:
         write_marker(args.marker)
         log("已写入推送标记：{0} = {1}".format(args.marker, today))
         sys.exit(0)
