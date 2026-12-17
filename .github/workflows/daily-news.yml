@@ -3,7 +3,7 @@ name: 每日新闻热点推送
 on:
   schedule:
     # 北京时间 02:17 / 02:47 / 03:17 / 03:47（UTC 18:17 / 18:47 / 19:17 / 19:47）
-    # GitHub 定时任务通常延迟 4-6 小时，多档错峰可保证早上 10:00 前送达；当天已推送的档位会自动跳过
+    # GitHub 定时任务通常延迟 2-8 小时；配合下方「等到 8 点」闸门，保证 8 点后送达
     - cron: "17 18 * * *"
     - cron: "47 18 * * *"
     - cron: "17 19 * * *"
@@ -13,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: "强制推送（忽略当天去重标记，用于手动补发/预览）"
+        description: "强制推送（忽略当天去重标记且不等待 8 点，用于手动补发/预览）"
         type: boolean
         default: false
 
@@ -27,7 +27,7 @@ concurrency:
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 360
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
@@ -37,10 +37,34 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: 时间闸门（等到北京时间 08:00；过早则跳过本次）
+        id: wait
+        run: |
+          wait=$(python -c "import datetime; now=datetime.datetime.utcnow()+datetime.timedelta(hours=8); target=now.replace(hour=8,minute=0,second=0,microsecond=0); print(max(0,int((target-now).total_seconds())))")
+          echo "当前为北京时间 $(TZ=Asia/Shanghai date '+%H:%M:%S')，距 08:00 还有 $wait 秒"
+          if [ "${{ inputs.force }}" = "true" ]; then
+            echo "too_early=false" >> "$GITHUB_OUTPUT"
+            echo "force=true，不等待"
+            exit 0
+          fi
+          if [ "$wait" -gt 19800 ]; then
+            echo "too_early=true" >> "$GITHUB_OUTPUT"
+            echo "距 08:00 超过 5.5 小时（当前过早），跳过本次，交给后续定时档位"
+          elif [ "$wait" -gt 0 ]; then
+            echo "too_early=false" >> "$GITHUB_OUTPUT"
+            echo "开始等待 $wait 秒到北京时间 08:00 ..."
+            sleep "$wait"
+            echo "已到 $(TZ=Asia/Shanghai date '+%H:%M:%S')，继续执行"
+          else
+            echo "too_early=false" >> "$GITHUB_OUTPUT"
+            echo "已过 08:00，直接继续"
+          fi
+
       - name: 检查今日是否已推送
         id: check
+        if: steps.wait.outputs.too_early != 'true'
         run: |
-          today=$(python -c "import datetime; print((datetime.datetime.utcnow()+datetime.timedelta(hours=8)).strftime('%Y-%m-%d'))")
+          today=$(TZ=Asia/Shanghai date +%F)
           echo "北京时间今天：$today"
           if [ "${{ inputs.force }}" = "true" ]; then
             echo "skip=false" >> "$GITHUB_OUTPUT"
@@ -55,11 +79,11 @@ jobs:
           fi
 
       - name: 抓取新闻
-        if: steps.check.outputs.skip != 'true'
+        if: steps.wait.outputs.too_early != 'true' && steps.check.outputs.skip != 'true'
         run: python src/fetch.py --out data/raw.json
 
       - name: 生成摘要
-        if: steps.check.outputs.skip != 'true'
+        if: steps.wait.outputs.too_early != 'true' && steps.check.outputs.skip != 'true'
         run: python src/summarize.py --in data/raw.json --out data/digest.md
         env:
           LLM_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
@@ -67,14 +91,14 @@ jobs:
           LLM_MODEL: ${{ secrets.LLM_MODEL }}
 
       - name: 推送到微信（PushPlus）
-        if: steps.check.outputs.skip != 'true'
+        if: steps.wait.outputs.too_early != 'true' && steps.check.outputs.skip != 'true'
         run: python src/send.py --in data/digest.md
         env:
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
           FORCE_SEND: ${{ inputs.force }}
 
       - name: 记录今日已推送（同时保持仓库活跃，避免定时任务因 60 天无活动被禁用）
-        if: success() && steps.check.outputs.skip != 'true'
+        if: success() && steps.wait.outputs.too_early != 'true' && steps.check.outputs.skip != 'true'
         run: |
           if [ ! -f data/last_push.txt ]; then
             echo "无标记文件，跳过提交"
@@ -91,7 +115,7 @@ jobs:
           git push origin HEAD:main
 
       - name: 上传摘要供检查
-        if: always()
+        if: always() && steps.wait.outputs.too_early != 'true' && steps.check.outputs.skip != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: digest
