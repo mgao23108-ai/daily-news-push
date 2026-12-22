@@ -2,12 +2,16 @@ name: 每日新闻热点推送
 
 on:
   schedule:
-    # 北京时间 02:17 / 02:47 / 03:17 / 03:47（UTC 18:17 / 18:47 / 19:17 / 19:47）
+    # 早间多档错峰（北京时间 02:17 / 02:47 / 03:17 / 03:47 / 04:17 / 04:47 / 05:17 / 05:47）
     # GitHub 定时任务通常延迟 2-8 小时；配合下方「等到 8 点」闸门，保证 8 点后送达
     - cron: "17 18 * * *"
     - cron: "47 18 * * *"
     - cron: "17 19 * * *"
     - cron: "47 19 * * *"
+    - cron: "17 20 * * *"
+    - cron: "47 20 * * *"
+    - cron: "17 21 * * *"
+    - cron: "47 21 * * *"
     # 兜底：北京时间 13:30（前面全部漏跑时补发）
     - cron: "30 5 * * *"
   workflow_dispatch:
@@ -60,7 +64,7 @@ jobs:
             echo "已过 08:00，直接继续"
           fi
 
-      - name: 检查今日是否已推送
+      - name: 检查今日是否已推送（以远程最新标记为准）
         id: check
         if: steps.wait.outputs.too_early != 'true'
         run: |
@@ -71,7 +75,18 @@ jobs:
             echo "force=true，忽略去重标记"
             exit 0
           fi
-          if [ -f data/last_push.txt ] && [ "$(cat data/last_push.txt)" = "$today" ]; then
+          remote_mark=""
+          for attempt in 1 2 3; do
+            remote_mark=$(curl -fsSL --max-time 15 "https://raw.githubusercontent.com/${{ github.repository }}/main/data/last_push.txt?t=$(date +%s)" 2>/dev/null | tr -d '\r\n' || true)
+            [ -n "$remote_mark" ] && break
+            sleep 3
+          done
+          local_mark=""
+          [ -f data/last_push.txt ] && local_mark=$(tr -d '\r\n' < data/last_push.txt)
+          mark="$remote_mark"
+          [ -z "$mark" ] && mark="$local_mark"
+          echo "远程标记：${remote_mark:-（无）} ｜ 本地标记：${local_mark:-（无）}"
+          if [ "$mark" = "$today" ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "今日 $today 已推送过，本次跳过"
           else
@@ -112,6 +127,8 @@ jobs:
             exit 0
           fi
           git commit -m "chore: mark push $(cat data/last_push.txt)"
+          git fetch origin main --depth=1 >/dev/null 2>&1 || true
+          git rebase origin/main >/dev/null 2>&1 || true
           git push origin HEAD:main
 
       - name: 上传摘要供检查
